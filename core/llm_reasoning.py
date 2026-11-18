@@ -25,21 +25,23 @@ async def chat_reasoning():
 
 
 def _apply_reasoning_policy(kwargs: dict) -> dict:
-    """Force the model's thinking switch explicitly on every request.
-
-    Chat path (contextvar True)  -> enable_thinking: True
-    Everything else (memory etc) -> enable_thinking: False
-
-    Explicit on BOTH paths so behaviour never depends on the server-level
-    --reasoning default, and the active switch is verifiable in traffic.
+    """Force the reasoning level explicitly on every request.
+    Chat path (contextvar True)  -> reasoning_effort: high (Strata xhigh)
+    Everything else (memory etc) -> reasoning_effort: none (thinking off)
+    reasoning_effort is Strata's first-class control; enable_thinking is kept
+    in chat_template_kwargs for llama.cpp/vLLM compatibility. Explicit on BOTH
+    paths so behaviour never depends on the server default, and the active
+    level is verifiable in traffic.
     """
+    thinking = bool(chat_reasoning_enabled.get())
     extra_body = kwargs.get("extra_body")
     extra_body = dict(extra_body) if extra_body else {}
+    extra_body["reasoning_effort"] = "high" if thinking else "none"
     template_kwargs = dict(extra_body.get(_TEMPLATE_KWARGS_KEY) or {})
-    template_kwargs["enable_thinking"] = bool(chat_reasoning_enabled.get())
+    template_kwargs["enable_thinking"] = thinking
     extra_body[_TEMPLATE_KWARGS_KEY] = template_kwargs
     kwargs["extra_body"] = extra_body
-    log.debug("Reasoning policy: enable_thinking=%s", template_kwargs["enable_thinking"])
+    log.debug("Reasoning policy: reasoning_effort=%s", extra_body["reasoning_effort"])
     return kwargs
 
 def _log_completion_to_console(response) -> None:

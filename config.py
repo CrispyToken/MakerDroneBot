@@ -55,7 +55,7 @@ raw_ingest_model = os.getenv("LLM_INGEST_MODEL", "")
 LLM_INGEST_MODEL_PATH = _strip_vendor_prefix(raw_ingest_model) if raw_ingest_model.strip() else ""
 
 # Static alias used by every OpenAI-compatible client. Do not change.
-LLM_MODEL_ID = "local-model"
+LLM_MODEL_ID = os.getenv("LLM_MODEL_ID", "local-model").lower()
 
 LLM_SERVER_MANAGER = os.getenv("LLM_SERVER_MANAGER", "external").lower()
 LLM_CONTEXT_WINDOW = int(os.getenv("LLM_CONTEXT_WINDOW", "32768"))

@@ -75,10 +75,13 @@ class MemoryManager:
         loop = self._get_bg_loop()
 
         async def _wrapper():
+            from core.llm_reasoning import chat_reasoning_enabled
+            token = chat_reasoning_enabled.set(False)
             self._bg_active_task = asyncio.current_task()
             try:
                 return await coro_func(*args, **kwargs)
             finally:
+                chat_reasoning_enabled.reset(token)
                 self._bg_active_task = None
 
         future = asyncio.run_coroutine_threadsafe(_wrapper(), loop)

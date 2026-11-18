@@ -278,6 +278,7 @@ async def run_monitoring_evaluation(bot: discord.Client, sections: list[list[dic
         "messages": [{"role": "user", "content": content_parts}],
         "temperature": 0.1,
         "stream": False,
+        "reasoning_effort": "high",
         "chat_template_kwargs": {"enable_thinking": True},
     }
 
