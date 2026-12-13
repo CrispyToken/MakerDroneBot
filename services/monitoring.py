@@ -261,10 +261,13 @@ async def _persist_scan_positions(scan_results: list, baseline_updates: dict[int
         updates[channel_id] = latest_id
     await set_monitored_last_message_ids(updates)
 
-async def run_monitoring_evaluation(bot: discord.Client, sections: list[list[dict]], is_emergency: bool = False) -> None:
+async def run_monitoring_evaluation(bot: discord.Client, sections: list[list[dict]], is_emergency: bool = False) -> bool:
+    """Returns True only when the model produced a verdict (IGNORE / REMEMBER / ALERT).
+    False means no verdict: callers must keep the scan watermarks so the same
+    messages are evaluated again on the next cycle."""
     monitoring_prompt = load_monitoring_prompt()
     if not monitoring_prompt:
-        return
+        return False
 
     content_parts = [{"type": "text", "text": f"{monitoring_prompt}\n\n=== MONITORED CHANNEL MESSAGES ==="}]
     for section in sections:
@@ -283,18 +286,28 @@ async def run_monitoring_evaluation(bot: discord.Client, sections: list[list[dic
     }
 
     timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
-    decision_text = ""
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(url, headers=headers, json=payload) as response:
-            if response.status != 200:
-                body = await response.text()
-                log.error("Monitoring LLM call failed: %s %s", response.status, body[:300])
-                return
-            data = await response.json()
-            message_data = data["choices"][0]["message"]
-            decision_text = message_data["content"].strip()
-        print_completion(message_data.get("reasoning_content") or "", decision_text, source="monitor")
-        log.info("Monitoring decision: %s", decision_text[:200])
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(url, headers=headers, json=payload) as response:
+                if response.status != 200:
+                    body = await response.text()
+                    log.error("Monitoring LLM call failed: %s %s", response.status, body[:300])
+                    return False
+                data = await response.json()
+    except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+        log.error("Monitoring LLM request failed: %s", e)
+        return False
+    try:
+        message_data = data["choices"][0]["message"]
+        decision_text = (message_data.get("content") or "").strip()
+    except (KeyError, IndexError, TypeError) as e:
+        log.error("Monitoring LLM response malformed: %s", e)
+        return False
+    print_completion(message_data.get("reasoning_content") or "", decision_text, source="monitor")
+    log.info("Monitoring decision: %s", decision_text[:200])
+    if not decision_text.startswith(("IGNORE", "REMEMBER:", "ALERT:")):
+        log.error("Monitoring: model output contains no verdict; scan positions kept for the next cycle.")
+        return False
 
     if decision_text.startswith("IGNORE"):
         pass
@@ -320,14 +333,16 @@ async def run_monitoring_evaluation(bot: discord.Client, sections: list[list[dic
                     log.exception("Monitoring: Failed to send alert: %s", e)
         else:
             log.warning("Monitoring: No staff channel configured.")
+    return True
 
 async def run_monitoring_cycle(bot: discord.Client) -> bool:
     """One scheduled monitoring pass over all active monitored channels.
-
     Returns True if the cycle ran (or there was nothing to scan), False if
     it was skipped because the global LLM lock was held elsewhere (e.g. an
     ingestion is in progress). The scheduler uses this to decide whether to
-    advance its checkpoint.
+    advance its checkpoint. A failed evaluation still returns True so the
+    checkpoint advances (no request spam); the per-channel scan watermarks
+    are kept instead, so the next cycle re-sends the unjudged messages.
     """
     monitored = await get_monitored_channels()
     if not monitored:
@@ -342,15 +357,20 @@ async def run_monitoring_cycle(bot: discord.Client) -> bool:
             async with track_llm_task("monitoring"):
                 scan_results, baseline_updates = await _scan_monitored_channels(bot, monitored)
                 # LLM is only called when at least one channel has new messages.
+                evaluated = True
                 if scan_results:
                     total = len(scan_results)
                     sections = [
                         build_channel_section(channel, mc, prepared, index, total)
                         for index, (channel, mc, prepared) in enumerate(scan_results, start=1)
                     ]
-                    await run_monitoring_evaluation(bot, sections, is_emergency=False)
-                # Persist scan positions only after a successful pass.
-                await _persist_scan_positions(scan_results, baseline_updates)
+                    evaluated = await run_monitoring_evaluation(bot, sections, is_emergency=False)
+                if evaluated:
+                    await _persist_scan_positions(scan_results, baseline_updates)
+                else:
+                    await _persist_scan_positions([], baseline_updates)
+                    log.warning("Monitoring cycle: no verdict; scan positions kept. The same messages "
+                                "plus any newer ones will be evaluated on the next cycle.")
         except asyncio.CancelledError:
             log.warning("Monitoring cycle interrupted by staff command; scan position not advanced.")
             return False
@@ -425,10 +445,12 @@ async def emergency_monitoring(bot: discord.Client, channel: discord.TextChannel
                     )
                     for ch, cfg, prepared in scan_results
                 ]
-                await run_monitoring_evaluation(bot, sections, is_emergency=True)
-
-                # Persist scan positions only after a successful pass.
-                await _persist_scan_positions(scan_results, baseline_updates)
+                evaluated = await run_monitoring_evaluation(bot, sections, is_emergency=True)
+                if evaluated:
+                    await _persist_scan_positions(scan_results, baseline_updates)
+                else:
+                    await _persist_scan_positions([], baseline_updates)
+                    log.warning("Emergency monitoring: no verdict; scan positions kept for the next scan.")
         except asyncio.CancelledError:
             log.warning("Emergency monitoring interrupted by staff command; scan position not advanced.")
             return
