@@ -16,6 +16,7 @@ SEARXNG_URL = os.getenv("SEARXNG_URL", "http://localhost:8080").rstrip("/")
 SYSTEM_PROMPT_FILE = Path(os.getenv("SYSTEM_PROMPT_FILE", "prompt/system_prompt.txt")).resolve()
 MONITOR_PROMPT_FILE = Path(os.getenv("MONITOR_PROMPT_FILE", "prompt/monitoring_prompt.txt")).resolve()
 SERVER_RULES_FILE = Path(os.getenv("SERVER_RULES_FILE", "prompt/server_rules.txt")).resolve()
+LOGIT_BIAS_FILE = Path(os.getenv("LOGIT_BIAS_FILE", "logit_bias.toml")).resolve()
 
 # Standard directories where 'npx skills' installs SKILL.md files for various agents
 SKILLS_DIRS = [

@@ -30,6 +30,8 @@ async def main():
     # Install reasoning control before any LLM request can be made.
     from core.llm_reasoning import install_reasoning_patch
     install_reasoning_patch()
+    from core.logit_bias import init_logit_bias
+    init_logit_bias()
 
     engine_manager = None
     if LLM_SERVER_MANAGER == "llamacpp":

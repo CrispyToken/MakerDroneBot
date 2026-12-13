@@ -1,6 +1,7 @@
 import contextvars
 import logging
 from contextlib import asynccontextmanager
+from openai import BadRequestError
 from core.console import print_completion
 
 log = logging.getLogger("rag-bot")
@@ -75,8 +76,19 @@ def install_reasoning_patch() -> None:
     async_create = AsyncCompletions.create
 
     async def _patched_async_create(self, *args, **kwargs):
+        from core.logit_bias import apply_logit_bias, disable_active
         kwargs = _apply_reasoning_policy(kwargs)
-        response = await async_create(self, *args, **kwargs)
+        kwargs = apply_logit_bias(kwargs)
+        try:
+            response = await async_create(self, *args, **kwargs)
+        except BadRequestError as e:
+            if kwargs.get("logit_bias") and "logit_bias" in str(e).lower():
+                log.warning("logit_bias rejected by the engine; disabling bias and retrying once: %s", e)
+                disable_active(str(e))
+                kwargs.pop("logit_bias", None)
+                response = await async_create(self, *args, **kwargs)
+            else:
+                raise
         if chat_reasoning_enabled.get() and not kwargs.get("stream"):
             try:
                 _log_completion_to_console(response)
@@ -89,7 +101,10 @@ def install_reasoning_patch() -> None:
     sync_create = Completions.create
 
     def _patched_sync_create(self, *args, **kwargs):
-        return sync_create(self, *args, **_apply_reasoning_policy(kwargs))
+        from core.logit_bias import apply_logit_bias
+        kwargs = _apply_reasoning_policy(kwargs)
+        kwargs = apply_logit_bias(kwargs)
+        return sync_create(self, *args, **kwargs)
 
     Completions.create = _patched_sync_create
 
